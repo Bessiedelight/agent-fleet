@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import copy
 
+from fleet.git_utils import make_decision_key
 from fleet.state import Finding
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -14,12 +16,18 @@ def aggregate_and_finalize(state: dict) -> dict:
 
     approved: list[Finding] = []
     for f in findings:
-        key = f"{f.agent}:{f.file_path}:{f.line_start}:{f.title}"
+        key = make_decision_key(f.agent, f.file_path, f.line_start, f.title)
         verdict = human_decisions.get(key, "approve")
-        if verdict != "reject":
-            if verdict == "refine" and key in human_decisions:
-                pass
-            approved.append(f)
+        if verdict == "reject":
+            continue
+        if verdict == "refine" and key in human_decisions:
+            # Apply the human's correction: the value for a refine verdict is
+            # expected to be a string containing the corrected explanation.
+            correction = human_decisions[key]
+            if isinstance(correction, str) and correction not in ("refine", ""):
+                f = copy.copy(f)
+                f.explanation = f"{f.explanation}\n[Human correction]: {correction}"
+        approved.append(f)
 
     seen: dict[tuple, Finding] = {}
     for f in approved:

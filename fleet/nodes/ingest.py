@@ -20,7 +20,19 @@ def _get_old_and_new(file_path: str, state: dict) -> tuple[str, str]:
 
 
 def ingest_pull_request(state: dict) -> dict:
-    token_count, needs_splitting = measure_diff(state["raw_diff"])
+    raw_diff = state.get("raw_diff", "")
+    if not raw_diff.strip():
+        return {
+            "diff_token_count": 0,
+            "needs_splitting": False,
+            "impact_slice": "",
+            "findings": [],
+            "memory_context": {},
+            "human_decisions": {},
+            "final_report": None,
+        }
+
+    token_count, needs_splitting = measure_diff(raw_diff)
 
     sig_changes = []
     for file_path in state.get("changed_files", []):

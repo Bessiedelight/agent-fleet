@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import logging
 import os
 
 from langchain_anthropic import ChatAnthropic
@@ -24,6 +26,8 @@ ui_ux, accessibility, seo, code_quality. Only include agents genuinely \
 relevant to the changes. Return ONLY a JSON array, nothing else. \
 Example: ["security", "performance", "testing"]"""
 
+log = logging.getLogger(__name__)
+
 
 def select_relevant_agents(state: dict) -> dict:
     changed = state.get("changed_files", [])
@@ -40,7 +44,7 @@ def select_relevant_agents(state: dict) -> dict:
         llm = ChatAnthropic(model="claude-sonnet-4-5", temperature=0)
         user_msg = (
             f"Changed files: {', '.join(changed)}\n\n"
-            f"Diff snippet (first 2000 chars):\n{raw_diff[:2000]}"
+            f"Diff:\n{raw_diff}"
         )
         response = llm.invoke(
             [
@@ -48,11 +52,11 @@ def select_relevant_agents(state: dict) -> dict:
                 {"role": "user", "content": user_msg},
             ]
         )
-        import json
-
+        # json is already imported at the top of this module
         text = response.content.strip()
         agents = json.loads(text)
         valid = [a for a in agents if a in _ALL_AGENTS]
         return {"relevant_agents": valid or _ALL_AGENTS}
     except Exception:
+        log.exception("Routing LLM failed — activating all agents as fallback.")
         return {"relevant_agents": _ALL_AGENTS}

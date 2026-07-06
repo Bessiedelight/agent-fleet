@@ -7,8 +7,7 @@ from dataclasses import dataclass, field
 
 import tiktoken
 
-encoder = tiktoken.get_encoding("cl100k_base")
-TOKEN_BUDGET = 10_000
+from fleet.preprocessing.constants import TOKEN_BUDGET, encoder  # noqa: F401 — re-exported for back-compat
 
 
 @dataclass
@@ -61,16 +60,23 @@ def detect_signature_changes(
     return changes
 
 
-def find_call_sites(
-    repo_root: str, function_name: str, exclude_file: str
-) -> list[dict]:
-    call_sites: list[dict] = []
+def find_call_sites_batch(
+    repo_root: str, function_names: set[str], exclude_files: set[str]
+) -> dict[str, list[dict]]:
+    """Walk the repo ONCE and collect call sites for all *function_names*.
+
+    This replaces the old per-function ``find_call_sites`` that did a full
+    ``os.walk`` for every changed function, resulting in N×O(repo) I/O.
+    """
+    results: dict[str, list[dict]] = {name: [] for name in function_names}
+    abs_excludes = {os.path.abspath(p) for p in exclude_files}
+
     for root, _, files in os.walk(repo_root):
         for filename in files:
             if not filename.endswith(".py"):
                 continue
             full_path = os.path.join(root, filename)
-            if os.path.abspath(full_path) == os.path.abspath(exclude_file):
+            if os.path.abspath(full_path) in abs_excludes:
                 continue
             try:
                 source = open(full_path, encoding="utf-8").read()
@@ -81,23 +87,31 @@ def find_call_sites(
                 if (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id == function_name
+                    and node.func.id in function_names
                 ):
                     call_text = ast.get_source_segment(source, node) or ""
-                    call_sites.append(
+                    results[node.func.id].append(
                         {
                             "file_path": full_path,
                             "line_number": node.lineno,
                             "call_text": call_text,
                         }
                     )
-    return call_sites
+    return results
 
 
 def build_impact_slice(changes: list[SignatureChange], repo_root: str) -> str:
+    if not changes:
+        return ""
+
+    # Single repo walk for all changed function names instead of one walk per function.
+    names = {c.function_name for c in changes}
+    exclude_files = {c.file_path for c in changes}
+    all_call_sites = find_call_sites_batch(repo_root, names, exclude_files)
+
     sections: list[str] = []
     for change in changes:
-        sites = find_call_sites(repo_root, change.function_name, change.file_path)
+        sites = all_call_sites.get(change.function_name, [])
         if not sites:
             continue
         sections.append(

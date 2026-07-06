@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
 from fleet.state import Finding
+
+log = logging.getLogger(__name__)
 
 try:
     from langgraph.store.postgres import PostgresStore
@@ -28,12 +31,22 @@ class _InMemoryStore:
 
     def search(self, namespace: tuple, query: str, limit: int = 5) -> list[Any]:
         items = self._data.get(namespace, [])
+        query_lower = query.lower()
 
         class _Item:
             def __init__(self, value: dict) -> None:
                 self.value = value
 
-        return [_Item(v) for v in items[:limit]]
+        # Filter by query substring so the fallback path approximates semantic
+        # search rather than silently returning unrelated items.
+        matched = [
+            _Item(v)
+            for v in items
+            if query_lower in str(v).lower()
+        ]
+        # If nothing matched the query, fall back to recency order so the
+        # caller still gets *some* context rather than an empty list.
+        return (matched or [_Item(v) for v in items])[:limit]
 
     def put(self, namespace: tuple, key: str, value: dict) -> None:
         self._data.setdefault(namespace, []).append(value)
@@ -53,13 +66,23 @@ def load_memory_context(state: dict) -> dict:
 
     for agent_name in state["relevant_agents"]:
         query = f"{agent_name} issues in files: {', '.join(state['changed_files'])}"
-        results = s.search(namespace, query=query, limit=5)
-        summaries = [item.value.get("summary", "") for item in results]
-        context_by_agent[agent_name] = "\n".join(summaries) if summaries else "No prior findings."
+        try:
+            results = s.search(namespace, query=query, limit=5)
+            summaries = [item.value.get("summary", "") for item in results]
+            context_by_agent[agent_name] = "\n".join(summaries) if summaries else "No prior findings."
+        except Exception:
+            log.exception(
+                "Memory store failed for agent '%s' — using empty context.", agent_name
+            )
+            context_by_agent[agent_name] = "No prior findings."
 
     rules_namespace = (state["repo_name"], "rules")
-    rules = s.search(rules_namespace, query="coding rules", limit=20)
-    context_by_agent["team_rules"] = [r.value.get("text", "") for r in rules]
+    try:
+        rules = s.search(rules_namespace, query="coding rules", limit=20)
+        context_by_agent["team_rules"] = [r.value.get("text", "") for r in rules]
+    except Exception:
+        log.exception("Memory store failed fetching team rules — using empty list.")
+        context_by_agent["team_rules"] = []
 
     return {"memory_context": context_by_agent}
 

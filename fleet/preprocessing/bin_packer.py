@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
 import tiktoken
 
-encoder = tiktoken.get_encoding("cl100k_base")
-TOKEN_BUDGET = 10_000
+from fleet.preprocessing.constants import TOKEN_BUDGET, encoder  # noqa: F401
 
 _FILE_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$", re.MULTILINE)
 _HUNK_RE = re.compile(r"(@@ .+? @@.*?)(?=@@ |\Z)", re.DOTALL)
@@ -71,7 +71,11 @@ def pack_into_bins(per_file: dict[str, str], budget: int = TOKEN_BUDGET) -> list
     bins: list[DiffBin] = []
     current = DiffBin(label="bin_0")
 
-    for file_path, file_diff in per_file.items():
+    # Sort by directory so files from the same package land in the same bin,
+    # giving agents tighter, more coherent context to reason about.
+    sorted_files = sorted(per_file.items(), key=lambda kv: os.path.dirname(kv[0]))
+
+    for file_path, file_diff in sorted_files:
         file_tokens = _count_tokens(file_diff)
 
         if file_tokens > budget:

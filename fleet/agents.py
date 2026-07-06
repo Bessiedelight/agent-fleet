@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import logging
+
 from langchain_anthropic import ChatAnthropic
 
 from fleet.prompts import PROMPT_MAP
 from fleet.state import Finding
+
+log = logging.getLogger(__name__)
 
 
 def _build_agent(agent_name: str, system_prompt_template: str):
@@ -29,6 +33,7 @@ def _build_agent(agent_name: str, system_prompt_template: str):
                 ]
             )
         except Exception:
+            log.exception("Agent '%s' failed — returning empty findings.", agent_name)
             result = []
 
         for finding in result:
