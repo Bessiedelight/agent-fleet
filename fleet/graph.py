@@ -9,12 +9,20 @@ from fleet.agents import AGENT_REGISTRY
 from fleet.memory import load_memory_context
 from fleet.nodes import (
     aggregate_and_finalize,
+    chat_ingest,
     human_review_checkpoint,
     ingest_pull_request,
     select_relevant_agents,
 )
 from fleet.preprocessing import pack_into_bins, split_diff_by_file
 from fleet.state import ReviewState
+
+
+def _route_from_start(state: dict) -> str:
+    """Fork: chat paste → chat_ingest, CLI diff → ingest."""
+    if state.get("messages"):
+        return "chat_ingest"
+    return "ingest"
 
 
 def _route_after_ingest(state: dict):
@@ -46,10 +54,11 @@ def _bin_splitter(state: dict) -> list[Send]:
     ]
 
 
-def _build_graph(use_postgres: bool = False):
+def _build_graph():
     builder = StateGraph(ReviewState)
 
     builder.add_node("ingest", ingest_pull_request)
+    builder.add_node("chat_ingest", chat_ingest)
     builder.add_node("bin_splitter", _bin_splitter)
     builder.add_node("load_memory", load_memory_context)
     builder.add_node("orchestrator", select_relevant_agents)
@@ -60,8 +69,9 @@ def _build_graph(use_postgres: bool = False):
     builder.add_node("human_review", human_review_checkpoint)
     builder.add_node("aggregate", aggregate_and_finalize)
 
-    builder.add_edge(START, "ingest")
+    builder.add_conditional_edges(START, _route_from_start, ["chat_ingest", "ingest"])
     builder.add_conditional_edges("ingest", _route_after_ingest, ["bin_splitter", "load_memory"])
+    builder.add_edge("chat_ingest", "load_memory")
     builder.add_edge("load_memory", "orchestrator")
     builder.add_conditional_edges("orchestrator", _fan_out_to_agents)
 
@@ -71,21 +81,23 @@ def _build_graph(use_postgres: bool = False):
     builder.add_edge("human_review", "aggregate")
     builder.add_edge("aggregate", END)
 
-    if use_postgres:
-        pg_conn = os.getenv("REVIEW_STATE_CONN", "")
-        if pg_conn:
-            from langgraph.checkpoint.postgres import PostgresSaver
+    # The LangGraph API server (langgraph dev / LangSmith cloud) injects its
+    # own managed checkpointer and will crash if the graph already has one.
+    # Only attach a checkpointer when running via the CLI (main.py).
+    if os.getenv("LANGGRAPH_API_URL"):
+        # Running inside the LangGraph server — no checkpointer needed.
+        return builder.compile()
 
-            checkpointer = PostgresSaver.from_conn_string(pg_conn)
-        else:
-            use_postgres = False
-
-    if not use_postgres:
+    pg_conn = os.getenv("REVIEW_STATE_CONN", "")
+    if pg_conn:
+        from langgraph.checkpoint.postgres import PostgresSaver
+        checkpointer = PostgresSaver.from_conn_string(pg_conn)
+    else:
         from langgraph.checkpoint.memory import MemorySaver
-
         checkpointer = MemorySaver()
 
     return builder.compile(checkpointer=checkpointer)
 
 
-graph = _build_graph(use_postgres=bool(os.getenv("REVIEW_STATE_CONN")))
+graph = _build_graph()
+

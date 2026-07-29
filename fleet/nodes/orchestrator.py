@@ -4,7 +4,7 @@ import json
 import logging
 import os
 
-from langchain_anthropic import ChatAnthropic
+from langchain_groq import ChatGroq
 
 _ALL_AGENTS = [
     "security",
@@ -37,11 +37,11 @@ def select_relevant_agents(state: dict) -> dict:
         return {"relevant_agents": _ALL_AGENTS}
 
     try:
-        anthropic_key = os.getenv("ANTHROPIC_API_KEY", "")
-        if not anthropic_key:
+        groq_key = os.getenv("GROQ_API_KEY", "")
+        if not groq_key:
             raise RuntimeError("no key")
 
-        llm = ChatAnthropic(model="claude-sonnet-4-5", temperature=0)
+        llm = ChatGroq(model="llama-3.3-70b-versatile", temperature=0)
         user_msg = (
             f"Changed files: {', '.join(changed)}\n\n"
             f"Diff:\n{raw_diff}"
